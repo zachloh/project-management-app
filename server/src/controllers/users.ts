@@ -112,12 +112,26 @@ const updateUserOrg = async (
   res: Response
 ) => {
   const { userId } = req.params;
-  const { org, position, role } = req.body;
+  const { org, position } = req.body;
+
+  const authenticatedUser = (
+    req as Request & { user?: { _id?: unknown } }
+  ).user;
+
+  if (!authenticatedUser || String(authenticatedUser._id) !== userId) {
+    return res.status(403).json({ message: 'Forbidden' });
+  }
 
   try {
     const user = await User.findOne({ _id: userId }).select('-password');
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
+    }
+
+    if (user.org) {
+      return res.status(409).json({
+        message: 'User already belongs to an organization',
+      });
     }
 
     const newOrg = new Organization({
@@ -128,7 +142,7 @@ const updateUserOrg = async (
 
     user.org = savedOrg._id;
     user.position = position;
-    user.role = role;
+    user.role = 'admin';
     const savedUser = await user.save();
     const populatedUser = await savedUser.populate('org');
     return res.json(populatedUser);
@@ -175,13 +189,38 @@ const updateUserRole = async (
 ) => {
   const { userId } = req.params;
 
+  const authenticatedUser = (
+    req as Request & {
+      user?: { _id?: unknown; role?: string; org?: unknown };
+    }
+  ).user;
+
+  // Only admins can change user roles
+  if (!authenticatedUser || authenticatedUser.role !== 'admin') {
+    return res.status(403).json({ message: 'Forbidden: Admin access required' });
+  }
+
+  // Prevent admins from changing their own role
+  if (String(authenticatedUser._id) === userId) {
+    return res.status(403).json({ message: 'You cannot change your own role' });
+  }
+
+  if (!authenticatedUser.org) {
+    return res.status(403).json({ message: 'Admin has no organization' });
+  }
+
   try {
-    const user = await User.findOneAndUpdate({ _id: userId }, req.body, {
-      new: true,
-      runValidators: true,
-    })
+    const user = await User.findOneAndUpdate(
+      { _id: userId, org: String(authenticatedUser.org) },
+      { $set: { role: req.body.role } },
+      {
+        new: true,
+        runValidators: true,
+      }
+    )
       .select('-password')
       .populate('org');
+
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
@@ -208,6 +247,7 @@ const createDemoAccount = async (req: Request, res: Response) => {
     const userWithoutPassword = await User.findOne({ _id: users[0]._id })
       .select('-password')
       .populate('org');
+
     if (!userWithoutPassword) {
       return res
         .status(500)
